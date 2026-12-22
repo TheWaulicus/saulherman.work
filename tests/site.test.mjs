@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
 const hasDist = existsSync(join(dist, 'index.html'));
-const skip = hasDist ? false : 'dist/ is missing: run "npm run build" first';
+const skip = !process.env.CI && !hasDist ? 'dist/ is missing: run "npm run build" first' : false;
 
 const SLUGS = [
   'agent-operated-it',
@@ -39,7 +39,11 @@ function walk(dir) {
   return out;
 }
 
-const read = (path) => readFileSync(join(dist, path), 'utf8');
+const fileCache = new Map();
+const read = (path) => {
+  if (!fileCache.has(path)) fileCache.set(path, readFileSync(join(dist, path), 'utf8'));
+  return fileCache.get(path);
+};
 const rel = (path) => relative(dist, path);
 
 const allHtml = hasDist ? walk(dist).filter((f) => f.endsWith('.html')) : [];
@@ -157,21 +161,19 @@ describe('built site output', { skip }, () => {
   });
 
   describe('home page content', () => {
-    test('project card links have trailing slashes and no aria-label', () => {
+    test('project card links cover all slugs with trailing slashes and no aria-label', () => {
       const html = read('index.html');
       const cards = [...html.matchAll(/<a\b[^>]*>/gi)]
-        .map((m) => m[0])
-        .filter((tag) => parseAttrs(tag).class?.split(/\s+/).includes('card-link'));
-      assert.ok(cards.length >= SLUGS.length, `found only ${cards.length} card links`);
-      for (const tag of cards) {
-        const a = parseAttrs(tag);
-        assert.match(a.href, /^\/projects\/[a-z0-9-]+\/$/, `bad card href in ${tag}`);
-        assert.ok(!('aria-label' in a), `card link has aria-label: ${tag}`);
+        .map((m) => parseAttrs(m[0]))
+        .filter((a) => a.class?.split(/\s+/).includes('card-link'));
+      const hrefs = new Set(cards.map((a) => a.href));
+      for (const a of cards) {
+        assert.match(a.href, /^\/projects\/[a-z0-9-]+\/$/, `bad card href: ${a.href}`);
+        assert.ok(!('aria-label' in a), `card link has aria-label: ${a.href}`);
       }
-    });
-
-    test('links to the agent-operated-it project', () => {
-      assert.ok(read('index.html').includes('href="/projects/agent-operated-it/"'));
+      for (const slug of SLUGS) {
+        assert.ok(hrefs.has(`/projects/${slug}/`), `missing card link for /projects/${slug}/`);
+      }
     });
 
     test('Neara start date renders as Jun 2026', () => {
@@ -184,7 +186,7 @@ describe('built site output', { skip }, () => {
 
   describe('strict CSP', () => {
     test('no inline style attributes in any html file', () => {
-      const offenders = allHtml.filter((f) => /<[a-z][^>]*\sstyle\s*=/i.test(readFileSync(f, 'utf8'))).map(rel);
+      const offenders = allHtml.filter((f) => /<[a-z][^>]*\sstyle\s*=/i.test(read(rel(f)))).map(rel);
       assert.deepEqual(offenders, []);
     });
 
@@ -194,7 +196,7 @@ describe('built site output', { skip }, () => {
       assert.ok(scriptSrc.length > 0, 'CSP has no script-src directive');
       const missing = [];
       for (const file of allHtml) {
-        for (const body of inlineScripts(readFileSync(file, 'utf8'))) {
+        for (const body of inlineScripts(read(rel(file)))) {
           const digest = `'sha256-${createHash('sha256').update(body, 'utf8').digest('base64')}'`;
           if (!scriptSrc.includes(digest)) missing.push(`${rel(file)}: ${digest}`);
         }
